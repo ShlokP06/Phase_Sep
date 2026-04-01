@@ -1,0 +1,427 @@
+\documentclass[12pt, a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{parskip}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\textcolor{gray}{\small Protein Phase Separation --- Csat Prediction}}
+\lhead{\textcolor{gray}{\small Preliminary Report}}
+\rfoot{\thepage}
+
+\titleformat{\section}{\large\bfseries\color{blue!70!black}}{}{0em}{\thesection\quad}[\titlerule]
+\titleformat{\subsection}{\normalsize\bfseries\color{blue!50!black}}{}{0em}{\thesubsection\quad}
+
+\title{
+    \vspace{-1cm}
+    {\Large \textbf{Predicting Protein Saturation Concentration via}} \\[0.3em]
+    {\Large \textbf{Deep Learning and Biophysical Modelling}} \\[1em]
+    {\normalsize Preliminary Report --- Based on Literature Review and Initial Implementation}
+}
+\author{Shlok \\ \small Department of Chemical Engineering}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{fancy}
+
+%% ─────────────────────────────────────────────
+\section*{Abstract}
+%% ─────────────────────────────────────────────
+
+Liquid–liquid phase separation (LLPS) is a fundamental mechanism by which proteins condense
+into membraneless compartments within cells. The saturation concentration ($C_{\text{sat}}$) —
+the protein concentration below which a homogeneous solution is stable — is the central
+quantitative descriptor of this behaviour. Predicting $C_{\text{sat}}$ directly from amino acid
+sequence would accelerate our understanding of condensate biology, disease-associated
+aggregation, and protein engineering.
+
+This report reviews two foundational papers guiding our computational approach. First, the
+\textbf{CASPULE} framework (Chattaraj et al., 2025) formalises the sticker–spacer polymer
+model of condensates, in which residues are partitioned into high-affinity \emph{stickers}
+(aromatic and charged residues that form single-valent reversible crosslinks) and passive
+\emph{spacers} (which tune bulk cohesion and chain flexibility). The model introduces two
+key energetic parameters — the specific sticker interaction energy $E_s$ and the non-specific
+Lennard–Jones cohesion $E_{ns}$ — whose interplay quantitatively determines whether and at
+what concentration phase separation occurs. Second, \textbf{DIAMOND DeepClust}
+(Buchfink et al., 2026) provides an ultra-fast protein sequence clustering algorithm capable
+of organising billions of sequences, which we adopt to partition training and evaluation
+datasets by sequence identity, preventing data leakage.
+
+Building on these insights, we propose a multi-modal deep learning architecture that predicts
+$\log_{10}(C_{\text{sat}})$ from three complementary feature streams: (i) contextual sequence
+embeddings from ESM-2, (ii) physics-grounded sticker–spacer scalar features derived from
+the CASPULE model, and (iii) structural confidence features from AlphaFold3 (pLDDT per
+residue, inter-residue contact maps). The preliminary implementation — including the data
+pipeline, feature extraction modules, model architecture, and training loop — is now in place.
+Dataset acquisition and model training are the immediate next steps.
+
+\bigskip
+
+%% ─────────────────────────────────────────────
+\section{Introduction}
+%% ─────────────────────────────────────────────
+
+Biomolecular condensates are membrane-less organelles formed by LLPS of proteins and
+nucleic acids. Prominent examples include stress granules, P-bodies, nucleoli, and the
+transcriptional machinery. Dysregulation of condensate formation is implicated in
+neurodegeneration (ALS, FTD), cancer, and viral infection. The thermodynamic boundary
+separating the one-phase (dilute, homogeneous) regime from the two-phase (dense + dilute
+coexistence) regime is characterised by the \emph{binodal}, whose intersection with the
+protein concentration axis defines $C_{\text{sat}}$.
+
+Measuring $C_{\text{sat}}$ experimentally — typically by pelleting assay, fluorescence
+dilution, or light-scattering — is laborious and condition-sensitive (salt, pH, temperature).
+A sequence-to-$C_{\text{sat}}$ predictor would enable rapid, hypothesis-driven screening
+of protein variants and mutants. Recent advances in protein language models (ESM-2) and
+structure prediction (AlphaFold3) now provide expressive sequence and structure representations
+that, combined with the physical intuition of the sticker–spacer model, make this goal tractable.
+
+%% ─────────────────────────────────────────────
+\section{Review of Key Literature}
+%% ─────────────────────────────────────────────
+
+\subsection{The Sticker--Spacer Model: CASPULE (Chattaraj et al., 2025)}
+
+Chattaraj and colleagues introduce \textbf{CASPULE} (Condensate Analysis of Sticker Spacer
+Polymers Using the LAMMPS Engine), a coarse-grained molecular dynamics pipeline built on
+the sticker–spacer polymer theory. The central conceptual contribution is the formal
+decomposition of a protein chain into two residue classes:
+
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Stickers}: residues capable of forming specific, reversible intermolecular
+    crosslinks. In real proteins these correspond primarily to aromatic residues (Phe, Tyr, Trp)
+    that engage in $\pi$–$\pi$ and cation–$\pi$ stacking, and to charged residues (Lys, Arg, Asp, Glu)
+    that form electrostatic contacts. Critically, each sticker is assigned a \emph{valency of 1}:
+    it can bond at most one complementary partner at any instant. This constraint is biologically
+    motivated — it produces kinetic arrest, metastable multi-droplet states, and condensate
+    rheology that simple isotropic attractions cannot replicate.
+
+    \item \textbf{Spacers}: the remaining residues, which contribute non-specific cohesion
+    modelled by a truncated Lennard–Jones (LJ) potential. Spacers cannot independently
+    trigger phase separation but tune the density and compactness of the resulting condensate.
+\end{itemize}
+
+The force field in CASPULE encodes two independent energy parameters:
+
+\begin{align}
+    E_{\text{specific}} &= -E_s \quad \text{(per sticker–sticker bond formed)} \label{eq:Es} \\
+    E_{\text{LJ}} &= 4 E_{ns} \left[ \left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^{6} \right] \label{eq:Ens}
+\end{align}
+
+Sticker bonds are modelled with a shifted-harmonic potential and form/break stochastically
+via LAMMPS' \texttt{fix bond/create/random} and \texttt{fix bond/break} commands,
+preserving detailed balance. The simulation results (Fig.\ 2 of the original paper) demonstrate
+that $E_s$ is the primary driver of cluster formation, while $E_{ns}$ controls cluster compaction
+on a secondary, slower timescale. This separation of timescales and energetic roles is crucial:
+it implies that the \emph{presence} and \emph{pattern} of stickers along the chain — not overall
+hydrophobicity alone — is the dominant determinant of $C_{\text{sat}}$.
+
+\subsection{Protein Sequence Clustering at Scale: DIAMOND DeepClust (Buchfink et al., 2026)}
+
+Buchfink et al.\ present \textbf{DIAMOND DeepClust}, a cascaded clustering algorithm built
+on the DIAMOND v.2 aligner. Operating on the NCBI NR database ($\sim$546M sequences),
+it achieves clustering sensitivity of 68.6\% and precision of 95.5\% — comparable to MMseqs2 —
+but 36$\times$ faster (19 hours vs.\ 29 days on equivalent hardware). Its linear mode additionally
+scales to trillions of sequences across distributed compute.
+
+Applied to 19 billion biosphere proteins, DIAMOND DeepClust produces 544 million non-singleton
+clusters, 118 million of which are new protein families absent from the Big Fantastic Database (BFD).
+A downstream experiment shows that using this larger DeepClust database improves AlphaFold2
+pLDDT scores by an average of 7.73 points for sequences poorly covered by existing databases
+(from 52.9 to 62.6), demonstrating that richer evolutionary context improves structure prediction.
+
+For our project, DIAMOND DeepClust serves two roles:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Dataset splitting}: cluster all $C_{\text{sat}}$-labelled proteins at $\leq 30\%$
+    sequence identity; assign whole clusters to train, validation, or test sets. This prevents
+    the model from memorising near-identical sequences and inflating held-out performance.
+    \item \textbf{MSA construction} (future): use the DeepClust database to build richer
+    multiple sequence alignments for AlphaFold3 inference on proteins not well-covered by
+    standard databases.
+\end{enumerate}
+
+%% ─────────────────────────────────────────────
+\section{Physical Parameters and Their Significance}
+%% ─────────────────────────────────────────────
+
+\subsection{Specific Sticker Interaction Energy \texorpdfstring{$E_s$}{Es}}
+
+$E_s$ (units: $k_BT$) is the well-depth of the shifted-harmonic potential binding complementary
+stickers. It controls the \emph{thermodynamic driving force} for phase separation. For a protein
+chain, $E_s$ is determined primarily by the number, type, and spatial accessibility of aromatic
+and charged residues. From the CASPULE simulations:
+
+\begin{itemize}[leftmargin=1.5em]
+    \item At low $E_s$ ($\sim 2{-}4\, k_BT$): chains remain dispersed; no LLPS.
+    \item At intermediate $E_s$ ($\sim 6\, k_BT$): robust cluster formation; sticker saturation
+    reaches $\sim 72\%$ at steady state.
+    \item At high $E_s$ ($> 8\, k_BT$): very strong crosslinking; kinetically arrested, gel-like states.
+\end{itemize}
+
+Sequence-level proxy for $E_s$: aromatic fraction ($f_{FYW}$) and total sticker fraction
+($f_{\text{sticker}} = f_{FYW} + f_{KRDE}$). Higher aromatic fraction $\Rightarrow$ lower $C_{\text{sat}}$.
+
+\subsection{Non-Specific Cohesion \texorpdfstring{$E_{ns}$}{Ens}}
+
+$E_{ns}$ is the LJ well-depth for all bead pairs (stickers + spacers). It represents the
+background hydrophobic and van der Waals attraction. $E_{ns}$ alone cannot trigger LLPS
+(spacers without stickers remain dispersed), but once sticker bonds nucleate a cluster,
+$E_{ns}$ controls how densely the cluster packs. Practically:
+
+\begin{itemize}[leftmargin=1.5em]
+    \item Higher $E_{ns}$ $\Rightarrow$ more compact dense phase $\Rightarrow$ lower dilute-phase
+    concentration $\Rightarrow$ lower $C_{\text{sat}}$.
+    \item Sequence proxy: overall hydrophobic fraction ($f_{\text{VILMFA}}$).
+\end{itemize}
+
+\subsection{Charge Patterning: the \texorpdfstring{$\kappa$}{kappa} Parameter}
+
+The charge patterning parameter $\kappa$ (Das \& Pappu, 2013) measures the blockiness of
+the charge distribution along a sequence ($\kappa = 0$: perfectly alternating; $\kappa = 1$:
+fully blocky). In the sticker–spacer context:
+
+\begin{itemize}[leftmargin=1.5em]
+    \item Blocky charge patterns ($\kappa \to 1$): opposite-charge blocks attract each other,
+    promoting inter-chain contacts $\Rightarrow$ lower $C_{\text{sat}}$.
+    \item Alternating patterns ($\kappa \to 0$): intra-chain charge complementarity keeps the
+    chain expanded; inter-chain contacts suppressed $\Rightarrow$ higher $C_{\text{sat}}$.
+\end{itemize}
+
+\subsection{Sticker Valency and Spacing Pattern}
+
+Because each sticker has valency 1, the \emph{pattern} of stickers along the chain —
+not just their count — determines condensate architecture. Uniformly spaced stickers
+allow more efficient inter-chain crosslinking and lower $C_{\text{sat}}$; clustered stickers
+exhaust local valency, forming intra-chain loops and raising $C_{\text{sat}}$. Features
+capturing sticker spacing (mean and standard deviation of inter-sticker gaps, normalised by
+chain length) directly encode this effect.
+
+\subsection{AlphaFold3 Structural Features and Their Significance}
+
+AlphaFold3 (Abramson et al., 2024) predicts full-atom 3D structures of proteins with
+state-of-the-art accuracy. For LLPS prediction, its outputs are valuable in the following ways:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Per-residue pLDDT} $\in [0, 100]$: the predicted Local Distance Difference Test
+    score quantifies structural confidence at each residue. Regions with $\text{pLDDT} < 50$
+    are typically intrinsically disordered regions (IDRs) — the main drivers of biological
+    condensate formation. A protein with extensive low-pLDDT regions has more exposed
+    stickers, leading to lower $C_{\text{sat}}$. pLDDT also serves as a per-residue disorder
+    annotation, effectively labelling the sticker–spacer mask without requiring additional tools.
+
+    \item \textbf{Predicted Aligned Error (PAE)} $[N \times N]$: the expected positional error
+    between every pair of residues given that one is correctly placed. High PAE between
+    two domains indicates a flexible linker — a disordered spacer region. PAE encodes
+    multi-domain architecture and inter-domain mobility, both relevant to multivalent interactions
+    that drive LLPS.
+
+    \item \textbf{C$\alpha$ distance matrix and contact map}: derived from the 3D coordinates
+    in the output \texttt{.cif} file. A contact map (binary at 8\,\AA\ threshold) encodes which
+    residues are spatially proximal and therefore accessible for inter-chain crosslinking.
+    Dense intra-chain contacts suggest a compact, globular protein (high $C_{\text{sat}}$);
+    sparse contacts suggest an extended IDR-containing chain (low $C_{\text{sat}}$).
+\end{enumerate}
+
+AlphaFold3 outputs thus serve as a \emph{structural annotation} of the sequence that
+dramatically reduces the ambiguity in mapping sequence features to phase behaviour —
+particularly for sequences where ESM-2 embeddings alone may be insufficient.
+
+%% ─────────────────────────────────────────────
+\section{Proposed Approach}
+%% ─────────────────────────────────────────────
+
+\subsection{Architecture Overview}
+
+We propose a multi-modal regression model (Fig.\ \ref{fig:arch}) that predicts
+$y = \log_{10}(C_{\text{sat}})$ from three parallel feature streams, concatenated and
+passed through a shared multi-layer perceptron (MLP).
+
+\begin{figure}[h!]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, draw=blue!60, fill=blue!8, rounded corners=4pt,
+                minimum width=2.8cm, minimum height=0.8cm, font=\small, align=center},
+    arrow/.style={-Stealth, thick, blue!60!black},
+    node distance=0.6cm and 1.0cm
+]
+
+% Input
+\node[box] (seq) {Amino acid\\sequence};
+
+% Stream 1: ESM-2
+\node[box, right=2.2cm of seq, yshift=1.5cm] (esm) {ESM-2\\(650M)};
+\node[box, right=0.8cm of esm] (pool1) {Mean pool\\$[1280]$};
+
+% Stream 2: Sticker-Spacer
+\node[box, right=2.2cm of seq] (ss) {Sticker-Spacer\\features};
+\node[box, right=0.8cm of ss] (ssf) {$[10]$ scalars};
+
+% Stream 3: AF3
+\node[box, right=2.2cm of seq, yshift=-1.5cm] (af3) {AlphaFold3\\outputs};
+\node[box, right=0.8cm of af3] (enc) {Structure\\encoder $[64]$};
+
+% Concat
+\node[box, right=2.0cm of ssf, yshift=0] (cat) {Concat\\$[1354]$};
+
+% MLP
+\node[box, right=0.8cm of cat] (mlp) {MLP\\(256, 128)};
+
+% Output
+\node[box, right=0.8cm of mlp, fill=green!10, draw=green!60] (out) {$\log_{10}(C_{\text{sat}})$};
+
+% Arrows
+\draw[arrow] (seq) -- ++(0.6,0) |- (esm);
+\draw[arrow] (seq) -- ++(0.6,0) |- (ss);
+\draw[arrow] (seq) -- ++(0.6,0) |- (af3);
+\draw[arrow] (esm) -- (pool1);
+\draw[arrow] (ss) -- (ssf);
+\draw[arrow] (af3) -- (enc);
+\draw[arrow] (pool1) -- ++(0.4,0) |- (cat);
+\draw[arrow] (ssf) -- (cat);
+\draw[arrow] (enc) -- ++(0.4,0) |- (cat);
+\draw[arrow] (cat) -- (mlp);
+\draw[arrow] (mlp) -- (out);
+
+\end{tikzpicture}
+\caption{Multi-modal architecture for $C_{\text{sat}}$ prediction. Three feature streams —
+ESM-2 contextual embeddings, physics-grounded sticker-spacer scalars, and AlphaFold3
+structural features — are concatenated and regressed to $\log_{10}(C_{\text{sat}})$.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Feature Stream 1: ESM-2 Sequence Embeddings}
+
+ESM-2 (Lin et al., 2023) is a protein language model trained on 250 million sequences.
+Its per-residue representations encode evolutionary context, secondary structure propensity,
+and biochemical properties. We extract representations from the 33rd transformer layer
+(model: \texttt{esm2\_t33\_650M\_UR50D}) and mean-pool across sequence length to obtain
+a fixed-size $[1280]$ vector per protein.
+
+\subsection{Feature Stream 2: Sticker--Spacer Scalar Features}
+
+Motivated by CASPULE, we engineer 10 interpretable scalar features directly from the
+amino acid sequence (implemented in \texttt{src/features/sticker\_spacer.py}):
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Feature & Biological meaning & Proxy for \\
+\midrule
+Aromatic fraction $f_{FYW}$ & $\pi$--$\pi$ stacking stickers & $E_s$ \\
+Charged(+) fraction $f_{KR}$ & Electrostatic stickers & $E_s$ \\
+Charged($-$) fraction $f_{DE}$ & Electrostatic stickers & $E_s$ \\
+Net charge & Overall charge balance & Repulsion \\
+Hydrophobic fraction $f_{\text{VILMFA}}$ & Non-specific cohesion & $E_{ns}$ \\
+Total sticker fraction & Combined sticker density & $E_s$ \\
+Mean sticker gap & Sticker spacing pattern & Valency pattern \\
+Std sticker gap & Spacing regularity & Valency pattern \\
+Charge patterning $\kappa$ & Charge block vs.\ alternating & Self-interaction \\
+Sequence length $N$ & Chain length scaling & Multivalency \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Feature Stream 3: AlphaFold3 Structural Features}
+
+From AlphaFold3's output files (\texttt{.cif} structure, \texttt{*\_confidences.json}), we
+extract:
+\begin{itemize}[leftmargin=1.5em]
+    \item Per-residue pLDDT array $[N]$ — passed through a 1D CNN to capture local disorder patterns
+    \item Contact map statistics (mean, std, contact fraction at 8\,\AA) — pooled to scalar features
+    \item (Planned) PAE matrix — encodes inter-domain flexibility
+\end{itemize}
+These are encoded by \texttt{AF3StructureEncoder} to a $[64]$-dimensional vector.
+
+\subsection{Dataset Strategy}
+
+Labelled $C_{\text{sat}}$ data is scarce ($\sim$200--1000 proteins in the literature).
+To maximise data efficiency and avoid leakage:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item Aggregate $C_{\text{sat}}$ measurements from Mittag lab, Hardenberg et al.\ (2021),
+    LLPSDB v2, and PhaSepDB.
+    \item Cluster all sequences at 30\% identity using DIAMOND DeepClust.
+    \item Assign whole clusters to train (70\%), validation (15\%), test (15\%) splits.
+    \item Standardise $C_{\text{sat}}$ to consistent units (mg/mL or $\mu$M at 150\,mM NaCl,
+    pH 7.4, 25$^\circ$C where possible) before log-transformation.
+\end{enumerate}
+
+%% ─────────────────────────────────────────────
+\section{Current Implementation Status}
+%% ─────────────────────────────────────────────
+
+The following components are implemented in the \texttt{proteins\_sep} repository:
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Module & File & Status \\
+\midrule
+Sticker-spacer features & \texttt{src/features/sticker\_spacer.py} & Complete \\
+AF3 output parser & \texttt{src/features/af3\_parser.py} & Complete \\
+ESM-2 embedder & \texttt{src/features/esm\_embedder.py} & Complete \\
+PyTorch dataset class & \texttt{src/data/dataset.py} & Complete \\
+Structure encoder (CNN) & \texttt{src/models/af3\_encoder.py} & Complete \\
+Regression head (MLP) & \texttt{src/models/csat\_model.py} & Complete \\
+Training loop & \texttt{train.py} & Complete \\
+Featurization script & \texttt{scripts/featurize.py} & Complete \\
+Unit tests & \texttt{tests/} & Complete \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{Pending}: dataset acquisition and curation, AlphaFold3 access (application submitted),
+hyperparameter tuning, and evaluation.
+
+%% ─────────────────────────────────────────────
+\section{Conclusion}
+%% ─────────────────────────────────────────────
+
+We have established a principled computational framework for predicting protein saturation
+concentration from sequence. By grounding the feature engineering in the sticker–spacer
+biophysics formalised by CASPULE — and augmenting it with deep ESM-2 sequence context
+and AlphaFold3 structural annotations — our approach is both interpretable and expressive.
+DIAMOND DeepClust ensures statistically sound dataset splits at scale. The complete
+software pipeline is implemented and ready for data-driven training once labelled $C_{\text{sat}}$
+datasets are assembled.
+
+\bigskip
+
+\noindent\textbf{References}
+\begin{enumerate}[leftmargin=1.5em, label={[\arabic*]}]
+    \item Chattaraj, A., Kanovich, D.S., Ranganathan, S., Shakhnovich, E.I. \textit{CASPULE:
+    A computational tool to study sticker spacer polymer condensates.} bioRxiv (2025).
+    \item Buchfink, B., Barb\'e, \'E., Ashkenazy, H., Reuter, K., Kennedy, J.A., Drost, H.-G.
+    \textit{Clustering the protein universe of life using DIAMOND DeepClust.} Nature Methods (2026).
+    \item Lin, Z. et al.\ \textit{Evolutionary-scale prediction of atomic-level protein structure
+    with a language model.} Science 379, 1123--1130 (2023).
+    \item Abramson, J. et al.\ \textit{Accurate structure prediction of biomolecular interactions
+    with AlphaFold3.} Nature 630, 493--500 (2024).
+    \item Das, R.K. \& Pappu, R.V.\ \textit{Conformations of intrinsically disordered proteins
+    are influenced by linear sequence distributions of oppositely charged residues.}
+    PNAS 110, 13392--13397 (2013).
+    \item Hardenberg, M. et al.\ \textit{Widespread occurrence of the droplet state of proteins
+    in the human proteome.} PNAS 118, e2015670118 (2021).
+\end{enumerate}
+
+\end{document}

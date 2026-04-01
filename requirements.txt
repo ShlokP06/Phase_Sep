@@ -1,0 +1,15 @@
+torch
+numpy
+pandas
+scipy
+biopython
+biotite
+git+https://github.com/facebookresearch/esm.git
+transformers
+wandb
+pyyaml
+tqdm
+scikit-learn
+matplotlib
+seaborn
+pytest

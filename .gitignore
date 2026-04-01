@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# Data (large files)
+data/
+
+# Model outputs / checkpoints
+outputs/
+*.pt
+*.ckpt
+
+# Jupyter
+.ipynb_checkpoints/
+notebooks/
+
+# LaTeX build artifacts
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.synctex.gz
+
+# Misc
+.DS_Store
+*.bak
+wandb/

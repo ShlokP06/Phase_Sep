@@ -1,0 +1,18 @@
+model:
+  esm_dim: 1280
+  af3_dim: 64
+  hidden_dim: 256
+  dropout: 0.2
+
+train:
+  lr: 1.0e-4
+  batch_size: 32
+  epochs: 100
+  weight_decay: 1.0e-4
+  seed: 42
+
+data:
+  csv_path: data/csat_data.csv
+  test_size: 0.1
+  val_size: 0.1
+  identity_split: true
