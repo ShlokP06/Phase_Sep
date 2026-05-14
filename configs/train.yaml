@@ -1,18 +1,33 @@
 model:
   esm_dim: 1280
   af3_dim: 64
-  hidden_dim: 256
+  af3_single_dim: 384       # AF3 trunk single representation dim (pooled)
+  af3_pair_stat_dim: 256    # AF3 trunk pair stats dim (mean+std over N×N pairs)
+  physics_dim: 12           # number of physics features (FEATURE_NAMES in physics_features.py)
+  hidden_dim: 128           # fusion MLP hidden width
   dropout: 0.2
+  encoder: "embedding"      # use AF3EmbeddingEncoder (needs af3_trunk .pt files)
 
 train:
-  lr: 1.0e-4
   batch_size: 32
-  epochs: 100
   weight_decay: 1.0e-4
   seed: 42
+  lambda_mono: 0.1          # weight on batch-level monotonicity penalty (relu(pearsonr(pred, N)))
+
+  stage1:                   # Pre-train on all data (CALVADOS-simulated + experimental)
+    lr: 1.0e-3
+    epochs: 60
+    unfreeze_physics_epoch: 1   # physics encoder never frozen in stage 1
+
+  stage2:                   # Fine-tune on experimental data only
+    lr: 1.0e-4
+    epochs: 80
+    unfreeze_physics_epoch: 10  # freeze physics branch for first 10 epochs, then unfreeze
+
+checkpoints_dir: checkpoints
 
 data:
   csv_path: data/csat_data.csv
-  test_size: 0.1
-  val_size: 0.1
-  identity_split: true
+  test_size: 0.10
+  val_size: 0.10
+  identity_split: true      # sequence-identity split via k-mer Jaccard (k=3, threshold=0.30)

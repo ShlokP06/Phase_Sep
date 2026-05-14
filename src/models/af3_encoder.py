@@ -2,6 +2,43 @@ import torch
 import torch.nn as nn
 
 
+class AF3EmbeddingEncoder(nn.Module):
+    """Projects pooled AF3 trunk representations to af3_dim.
+
+    Accepts feature dicts produced by AF3Embedder.embed_and_save(), which contain:
+      'af3_single'     (384,)  — mean-pooled single representation
+      'af3_pair_stats' (256,)  — mean+std of pair representation
+    """
+
+    def __init__(
+        self,
+        single_dim: int = 384,
+        pair_stat_dim: int = 256,
+        af3_dim: int = 64,
+    ) -> None:
+        super().__init__()
+        self.single_head = nn.Sequential(
+            nn.LayerNorm(single_dim),
+            nn.Linear(single_dim, af3_dim),
+            nn.ReLU(),
+        )
+        self.pair_head = nn.Sequential(
+            nn.LayerNorm(pair_stat_dim),
+            nn.Linear(pair_stat_dim, af3_dim),
+            nn.ReLU(),
+        )
+        self.fuse = nn.Linear(af3_dim * 2, af3_dim)
+
+    def forward(self, feature_dict: dict) -> torch.Tensor:
+        """
+        feature_dict keys: 'af3_single' (B, 384), 'af3_pair_stats' (B, 256)
+        Returns (B, af3_dim).
+        """
+        s = self.single_head(feature_dict["af3_single"])
+        p = self.pair_head(feature_dict["af3_pair_stats"])
+        return self.fuse(torch.cat([s, p], dim=-1))
+
+
 class AF3StructureEncoder(nn.Module):
     """Encodes raw AF3 feature dict to a fixed-size (B, af3_dim) vector."""
 

@@ -4,7 +4,7 @@ pandas
 scipy
 biopython
 biotite
-git+https://github.com/facebookresearch/esm.git
+fair-esm
 transformers
 wandb
 pyyaml
